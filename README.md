@@ -153,6 +153,27 @@ usage left unless you pass `force: true`. Usage and resets go through the offici
 `codex app-server` (`account/rateLimits/read`, `account/rateLimitResetCredit/consume`);
 tokens never leave Codex.
 
+## OpenRouter provider
+
+Pass `provider: "openrouter"` (or set `CODEX_IMAGE_PROVIDER=openrouter`) to generate through the
+[OpenRouter images API](https://openrouter.ai/docs) instead of Codex. You pay per image, and it
+uses none of your ChatGPT plan's limits. Add your key to the server's environment:
+
+```bash
+claude mcp add -s user -e OPENROUTER_API_KEY=sk-or-... codex-image -- uvx --from git+https://github.com/JuanCG13/codex-image-mcp codex-image-mcp
+```
+
+- The default model is `black-forest-labs/flux-3-image-klein`. It takes about 5-10 s and costs
+  about $0.009 per image. Change it with `model` or `OPENROUTER_IMAGE_MODEL`.
+- `reference_images` are sent as image inputs (image-to-image, up to 10), so a character sheet
+  keeps its look across poses.
+- `aspect_ratio` (`"1:1"`, `"16:9"`, ...), `resolution` (`"768"`, `"1K"`, `"2K"`, `"4K"`) and
+  `seed` are passed on. The result reports `model` and `cost_usd`. The untouched image is kept
+  under `~/.cache/codex-image-mcp/openrouter/` (or `CODEX_IMAGE_OPENROUTER_DIR`).
+- Flux rarely hits an exact background colour. Use `chroma_key: "auto"`, which keys out the
+  colour found on the image's border.
+- `edit_image` works too. Only the masked region is taken from the result.
+
 ## Cost and speed
 
 - About 30–60 s per image. `generate_images` runs them in parallel.
