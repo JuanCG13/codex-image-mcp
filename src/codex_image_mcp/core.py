@@ -6,6 +6,7 @@ chroma background, trims and downscales it, and writes it where asked.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -21,11 +22,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import accounts
+from . import accounts, openrouter
 
 DEFAULT_TIMEOUT = 600
 DEFAULT_TOLERANCE = 60
 REASONING_EFFORTS = ("minimal", "low", "medium", "high")
+PROVIDERS = ("codex", "openrouter")
 # Apps would route the request to connectors such as Canva, and the user config may pin a
 # model ChatGPT accounts cannot use. Both are switched off for a predictable, lean run.
 DISABLED_FEATURES = ("apps", "plugins", "browser_use", "multi_agent")
@@ -125,6 +127,23 @@ def resolve_bin(override: str | None = None) -> str:
     return override or os.environ.get("CODEX_BIN") or "codex"
 
 
+AUTO = "auto"
+
+
+def _border_color(img: Image.Image) -> tuple[int, int, int]:
+    """The background colour: the median of the image's 2-px border."""
+    a = np.asarray(img.convert("RGB"))
+    ring = np.concatenate([a[:2].reshape(-1, 3), a[-2:].reshape(-1, 3),
+                           a[:, :2].reshape(-1, 3), a[:, -2:].reshape(-1, 3)])
+    return tuple(int(v) for v in np.median(ring, axis=0))
+
+
+def check_chroma(value: str | None) -> None:
+    """Raise if chroma_key is neither "auto" nor a #RRGGBB colour."""
+    if value and value.strip().lower() != AUTO:
+        parse_color(value)
+
+
 def parse_color(value: str) -> tuple[int, int, int]:
     m = re.fullmatch(r"#?([0-9a-fA-F]{6})", value.strip())
     if not m:
@@ -174,7 +193,7 @@ def postprocess(path: Path, chroma_key: str | None = None, tolerance: int = DEFA
     """Key out a flat background colour (and its halo), crop to the subject and downscale, in place."""
     img = Image.open(path).convert("RGBA")
     if chroma_key:
-        key = parse_color(chroma_key)
+        key = _border_color(img) if chroma_key.strip().lower() == AUTO else parse_color(chroma_key)
         limit = tolerance * tolerance
         px = img.load()
         for y in range(img.height):
@@ -307,6 +326,11 @@ def generate(
     codex_bin: str | None = None,
     codex_home: str | None = None,
     account: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    aspect_ratio: str | None = None,
+    resolution: str | None = None,
+    seed: int | None = None,
 ) -> dict:
     out = Path(output_path).expanduser().resolve()
     if out.suffix.lower() != ".png":
@@ -317,26 +341,65 @@ def generate(
     for ref in refs:
         if not ref.is_file():
             raise CodexImageError(f"reference image not found: {ref}")
-    if chroma_key:
-        parse_color(chroma_key)
+    check_chroma(chroma_key)
+    provider = resolve_provider(provider)
     if reasoning_effort not in REASONING_EFFORTS:
         raise CodexImageError(f"reasoning_effort must be one of {REASONING_EFFORTS}")
 
     ref_note = ("The attached image(s) are references; follow them for character design, "
                 "palette and style.\n") if refs else ""
-    text = PROMPT_TEMPLATE.format(refs=ref_note, prompt=prompt.strip())
-    images, thread_id, usage, used = _run_codex(text, refs, timeout, reasoning_effort, codex_bin,
-                                                codex_home, lean_context, account)
+    if provider == "openrouter":
+        raw, meta = _run_openrouter(ref_note + prompt.strip(), refs, timeout, model,
+                                    aspect_ratio, resolution, seed)
+    else:
+        text = PROMPT_TEMPLATE.format(refs=ref_note, prompt=prompt.strip())
+        images, thread_id, usage, used = _run_codex(text, refs, timeout, reasoning_effort,
+                                                    codex_bin, codex_home, lean_context, account)
+        raw = images[-1]
+        meta = {"provider": "codex", "thread_id": thread_id, "images_generated": len(images),
+                "usage": usage, "account": used}
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(images[-1], out)
+    shutil.copyfile(raw, out)
     if chroma_key or trim or max_size:
         postprocess(out, chroma_key, tolerance, trim, max_size)
     with Image.open(out) as img:
         width, height = img.size
-    return {"path": str(out), "width": width, "height": height, "thread_id": thread_id,
-            "raw_path": str(images[-1]), "images_generated": len(images), "usage": usage,
-            "account": used}
+    return {"path": str(out), "width": width, "height": height, "raw_path": str(raw), **meta}
+
+
+def resolve_provider(provider: str | None) -> str:
+    provider = (provider or os.environ.get("CODEX_IMAGE_PROVIDER") or "codex").strip().lower()
+    if provider not in PROVIDERS:
+        raise CodexImageError(f"provider must be one of {PROVIDERS}, got {provider!r}")
+    return provider
+
+
+def openrouter_dir() -> Path:
+    return Path(os.environ.get("CODEX_IMAGE_OPENROUTER_DIR")
+                or Path.home() / ".cache" / "codex-image-mcp" / "openrouter")
+
+
+def _run_openrouter(prompt: str, refs: list[Path], timeout: int, model: str | None,
+                    aspect_ratio: str | None, resolution: str | None,
+                    seed: int | None) -> tuple[Path, dict]:
+    """Generate one image through OpenRouter and keep the untouched result as the raw copy."""
+    model = model or openrouter.default_model()
+    try:
+        data, usage = openrouter.generate(prompt, refs, model, aspect_ratio, resolution, seed,
+                                          timeout=timeout)
+    except openrouter.OpenRouterError as e:
+        raise CodexImageError(str(e)) from e
+    raw_dir = openrouter_dir()
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    raw = raw_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(4).hex()}.png"
+    try:
+        with Image.open(io.BytesIO(data)) as img:  # whatever format came back is stored as PNG
+            img.save(raw, "PNG")
+    except OSError as e:
+        raise CodexImageError(f"OpenRouter returned data that is not an image: {e}") from e
+    return raw, {"provider": "openrouter", "model": model, "usage": usage,
+                 "cost_usd": usage.get("cost")}
 
 
 EDIT_PROMPT = """Edit the first attached image with your built-in image generation tool and output exactly one image.
@@ -350,6 +413,14 @@ Edit request:
 {prompt}
 
 When the image is generated, reply only with DONE."""
+
+EDIT_PROMPT_DIRECT = """Edit the first image. The second image is a mask of the same picture:
+white marks the only area to change, black marks the areas that must stay exactly as they are.
+Keep the same framing, scale, position, pose, style and palette, and the flat {background} background.
+Redraw only what the edit needs inside the white area.
+
+Edit request:
+{prompt}"""
 
 REFERENCE_MIN_SIDE = 512  # small sprites are upscaled (nearest) so the model sees them clearly
 ALIGN_SIDE = 48           # coarse alignment search grid, in px on the longest side
@@ -461,6 +532,9 @@ def edit(
     codex_bin: str | None = None,
     codex_home: str | None = None,
     account: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    seed: int | None = None,
 ) -> dict:
     """Edit only a region of an image; every pixel outside it stays identical to the original.
 
@@ -476,6 +550,7 @@ def edit(
         raise CodexImageError(f"{out} already exists; pass overwrite=true to replace it")
     if reasoning_effort not in REASONING_EFFORTS:
         raise CodexImageError(f"reasoning_effort must be one of {REASONING_EFFORTS}")
+    provider = resolve_provider(provider)
     bg = parse_color(background)
     with Image.open(src) as im:
         original = im.convert("RGBA")
@@ -493,11 +568,18 @@ def edit(
         flat.resize((w * k, h * k), Image.Resampling.NEAREST).save(ref)
         Image.fromarray((region * 255).astype(np.uint8)).resize(
             (w * k, h * k), Image.Resampling.NEAREST).save(mask_ref)
-        images, thread_id, usage, used = _run_codex(text, [ref, mask_ref], timeout,
-                                                    reasoning_effort, codex_bin, codex_home,
-                                                    lean_context, account)
+        if provider == "openrouter":
+            direct = EDIT_PROMPT_DIRECT.format(
+                background="#" + background.strip().lstrip("#").upper(), prompt=prompt.strip())
+            raw, meta = _run_openrouter(direct, [ref, mask_ref], timeout, model, None, None, seed)
+        else:
+            images, thread_id, usage, used = _run_codex(text, [ref, mask_ref], timeout,
+                                                        reasoning_effort, codex_bin, codex_home,
+                                                        lean_context, account)
+            raw = images[-1]
+            meta = {"provider": "codex", "thread_id": thread_id, "usage": usage, "account": used}
 
-    with Image.open(images[-1]) as gi:
+    with Image.open(raw) as gi:
         gen = np.asarray(gi.convert("RGB"), dtype=np.float32)
     target = np.asarray(flat, dtype=np.float32)
     f, dx, dy, err = _align(gen, target, ~region)
@@ -518,9 +600,8 @@ def edit(
 
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(result, "RGBA").save(out)
-    report = {"path": str(out), "width": w, "height": h, "thread_id": thread_id,
-              "raw_path": str(images[-1]), "pixels_changed": int(take.sum()), "usage": usage,
-              "account": used,
+    report = {"path": str(out), "width": w, "height": h, "raw_path": str(raw),
+              "pixels_changed": int(take.sum()), **meta,
               "alignment": {"scale": round(float(1 / f), 3),
                             "origin": [round(float(-dx / f), 1), round(float(-dy / f), 1)],
                             "error": round(float(err), 1)}}

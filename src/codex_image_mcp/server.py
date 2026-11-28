@@ -7,8 +7,10 @@ mcp = FastMCP("codex-image")
 
 POSTPROCESS_DOC = """
     Post-processing (all optional, applied in this order):
-    - chroma_key: hex colour of a flat background to make transparent, e.g. "#FF00FF".
-      gpt-image cannot output transparency, so ask for that exact background in the prompt.
+    - chroma_key: hex colour of a flat background to make transparent, e.g. "#FF00FF", or
+      "auto" to use the colour of the image's border (useful when the model drifts from the
+      exact colour asked for). Neither model outputs transparency, so ask for a flat
+      background in the prompt.
     - tolerance: RGB distance treated as background (default 60).
     - trim: crop to the non-transparent pixels.
     - max_size: downscale (nearest neighbour) so the longest side is at most this many px.
@@ -17,7 +19,15 @@ POSTPROCESS_DOC = """
     Accounts: with account unset, every signed-in Codex account is tried in turn (default
     first) and one that hits its usage limit is skipped until it resets; the result names the
     account used. Pass account to pin one. When all are limited the error says so: call
-    account_usage, then use_rate_limit_reset or add an account."""
+    account_usage, then use_rate_limit_reset or add an account.
+
+    Provider: "codex" (default, ChatGPT plan, ~30-60 s) or "openrouter" (pay per image through
+    the OpenRouter API, needs OPENROUTER_API_KEY; ~5-10 s and ~$0.01 per image with the default
+    model black-forest-labs/flux-3-image-klein). Set CODEX_IMAGE_PROVIDER to change the default.
+    OpenRouter only: model (any OpenRouter image model; default OPENROUTER_IMAGE_MODEL or flux
+    klein), aspect_ratio ("1:1", "16:9", "3:4", ...), resolution ("768", "1K", "2K", ...), seed.
+    Reference images are sent as image inputs (image-to-image). The result reports model and
+    cost_usd; account, reasoning_effort and lean_context apply to codex only."""
 
 
 @mcp.tool()
@@ -25,8 +35,12 @@ def generate_image(prompt: str, output_path: str, reference_images: list[str] | 
                    overwrite: bool = False, chroma_key: str | None = None, tolerance: int = 60,
                    trim: bool = False, max_size: int | None = None,
                    reasoning_effort: str = "low", timeout_seconds: int = 600,
-                   lean_context: bool = True, account: str | None = None) -> dict:
-    """Generate one image with Codex's built-in image tool on the signed-in ChatGPT plan.
+                   lean_context: bool = True, account: str | None = None,
+                   provider: str | None = None, model: str | None = None,
+                   aspect_ratio: str | None = None, resolution: str | None = None,
+                   seed: int | None = None) -> dict:
+    """Generate one image with Codex's built-in image tool on the signed-in ChatGPT plan,
+    or with an OpenRouter image model (provider="openrouter").
 
     Takes ~30-60 s and counts against the plan's Codex usage limits.
     output_path: absolute path ending in .png; existing files are kept unless overwrite=true.
@@ -38,7 +52,8 @@ def generate_image(prompt: str, output_path: str, reference_images: list[str] | 
     try:
         return core.generate(prompt, output_path, reference_images or [], overwrite, timeout_seconds,
                              chroma_key, tolerance, trim, max_size, reasoning_effort, lean_context,
-                             account=account)
+                             account=account, provider=provider, model=model,
+                             aspect_ratio=aspect_ratio, resolution=resolution, seed=seed)
     except core.CodexImageError as e:
         return {"error": str(e)}
 
@@ -47,7 +62,10 @@ def generate_image(prompt: str, output_path: str, reference_images: list[str] | 
 def generate_images(jobs: list[dict], concurrency: int = 3, chroma_key: str | None = None,
                     tolerance: int = 60, trim: bool = False, max_size: int | None = None,
                     overwrite: bool = False, reasoning_effort: str = "low",
-                    lean_context: bool = True, account: str | None = None) -> list[dict]:
+                    lean_context: bool = True, account: str | None = None,
+                    provider: str | None = None, model: str | None = None,
+                    aspect_ratio: str | None = None,
+                    resolution: str | None = None) -> list[dict]:
     """Generate several images in parallel (e.g. every pose of a sprite set).
 
     jobs: list of {"prompt", "output_path", optional "reference_images" and any per-job override
@@ -57,7 +75,8 @@ def generate_images(jobs: list[dict], concurrency: int = 3, chroma_key: str | No
     return core.generate_batch(jobs, concurrency, chroma_key=chroma_key, tolerance=tolerance,
                                trim=trim, max_size=max_size, overwrite=overwrite,
                                reasoning_effort=reasoning_effort, lean_context=lean_context,
-                               account=account)
+                               account=account, provider=provider, model=model,
+                               aspect_ratio=aspect_ratio, resolution=resolution)
 
 
 @mcp.tool()
@@ -65,7 +84,8 @@ def edit_image(image_path: str, prompt: str, output_path: str, mask_path: str | 
                box: list[int] | None = None, overwrite: bool = False, background: str = "#FF00FF",
                tolerance: int = 60, reasoning_effort: str = "low",
                timeout_seconds: int = 600, lean_context: bool = True,
-               account: str | None = None) -> dict:
+               account: str | None = None, provider: str | None = None,
+               model: str | None = None, seed: int | None = None) -> dict:
     """Edit only one region of an image; every pixel outside it stays identical to the original.
 
     Pass exactly one region:
@@ -80,11 +100,12 @@ def edit_image(image_path: str, prompt: str, output_path: str, mask_path: str | 
     lean_context: run Codex in its own home that shares only the login, without your
     AGENTS.md, skills or memories (~19k fewer input tokens per run). false uses your full home.
     account: Codex account to use; unset tries every signed-in account that has usage left.
+    provider: "codex" (default) or "openrouter" (OPENROUTER_API_KEY; model and seed apply).
     """
     try:
         return core.edit(image_path, prompt, output_path, mask_path, box, overwrite, background,
                          tolerance, timeout_seconds, reasoning_effort, lean_context,
-                         account=account)
+                         account=account, provider=provider, model=model, seed=seed)
     except core.CodexImageError as e:
         return {"error": str(e)}
 
