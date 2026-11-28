@@ -11,6 +11,29 @@ you asked. Optionally it keys out a flat background, trims and downscales the im
 > Unofficial. It only drives the Codex CLI you installed and signed in to; it never reads or
 > sends your tokens anywhere. Codex behaviour can change between versions.
 
+## Quick start for teammates (OpenRouter, no ChatGPT plan needed)
+
+You need [`uv`](https://docs.astral.sh/uv/) and an [OpenRouter](https://openrouter.ai) account
+with a little credit (about $0.01 per image). Then run:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/JuanCG13/codex-image-mcp/main/scripts/setup-openrouter.sh)
+```
+
+The script shows where to create the key, asks for it (hidden), checks it with OpenRouter and
+saves it in `~/.config/codex-image-mcp/config.env`, readable only by you. It can make OpenRouter
+your default provider and register the server in Claude Code. Restart Claude Code and ask for a
+sprite. Run the script again to replace the key.
+
+On Windows, create `%USERPROFILE%\.config\codex-image-mcp\config.env` by hand with these lines:
+
+```
+OPENROUTER_API_KEY=sk-or-...
+CODEX_IMAGE_PROVIDER=openrouter
+```
+
+Keep the key out of git, chat and shared configs. Give it a credit limit when you create it.
+
 ## Requirements
 
 - Codex CLI on `PATH` (or set `CODEX_BIN`), signed in with a **paid** ChatGPT plan (Plus, Pro,
@@ -157,11 +180,10 @@ tokens never leave Codex.
 
 Pass `provider: "openrouter"` (or set `CODEX_IMAGE_PROVIDER=openrouter`) to generate through the
 [OpenRouter images API](https://openrouter.ai/docs) instead of Codex. You pay per image, and it
-uses none of your ChatGPT plan's limits. Add your key to the server's environment:
-
-```bash
-claude mcp add -s user -e OPENROUTER_API_KEY=sk-or-... codex-image -- uvx --from git+https://github.com/JuanCG13/codex-image-mcp codex-image-mcp
-```
+uses none of your ChatGPT plan's limits. The easiest setup is
+[the teammate script](#quick-start-for-teammates-openrouter-no-chatgpt-plan-needed). Settings are
+read from the environment first, then from the config file (`$CODEX_IMAGE_CONFIG` overrides its
+path): `OPENROUTER_API_KEY`, `OPENROUTER_IMAGE_MODEL` and `CODEX_IMAGE_PROVIDER`.
 
 - The default model is `black-forest-labs/flux-3-image-klein`. It takes about 5-10 s and costs
   about $0.009 per image. Change it with `model` or `OPENROUTER_IMAGE_MODEL`.

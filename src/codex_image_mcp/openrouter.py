@@ -1,6 +1,7 @@
 """Image generation through the OpenRouter images API (POST /api/v1/images).
 
-Billed per image to the OpenRouter account whose key is in $OPENROUTER_API_KEY.
+Billed per image to the OpenRouter account whose key is in $OPENROUTER_API_KEY
+(or in the config file, see settings.py).
 The key is only sent to OpenRouter, in the Authorization header.
 """
 from __future__ import annotations
@@ -12,6 +13,8 @@ import os
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from . import settings
 
 DEFAULT_MODEL = "black-forest-labs/flux-3-image-klein"
 MAX_REFERENCES = 10
@@ -26,14 +29,13 @@ def base_url() -> str:
 
 
 def default_model() -> str:
-    return os.environ.get("OPENROUTER_IMAGE_MODEL") or DEFAULT_MODEL
+    return settings.get("OPENROUTER_IMAGE_MODEL") or DEFAULT_MODEL
 
 
 def api_key() -> str:
-    key = os.environ.get("OPENROUTER_API_KEY")
+    key = settings.get("OPENROUTER_API_KEY")
     if not key:
-        raise OpenRouterError("OPENROUTER_API_KEY is not set; add it to the MCP server's "
-                              "environment to use provider=openrouter")
+        raise OpenRouterError(f"no OpenRouter API key found; {settings.SETUP_HINT}")
     return key
 
 

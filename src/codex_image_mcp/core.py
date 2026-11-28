@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import accounts, openrouter
+from . import accounts, openrouter, settings
 
 DEFAULT_TIMEOUT = 600
 DEFAULT_TOLERANCE = 60
@@ -369,7 +369,7 @@ def generate(
 
 
 def resolve_provider(provider: str | None) -> str:
-    provider = (provider or os.environ.get("CODEX_IMAGE_PROVIDER") or "codex").strip().lower()
+    provider = (provider or settings.get("CODEX_IMAGE_PROVIDER") or "codex").strip().lower()
     if provider not in PROVIDERS:
         raise CodexImageError(f"provider must be one of {PROVIDERS}, got {provider!r}")
     return provider
