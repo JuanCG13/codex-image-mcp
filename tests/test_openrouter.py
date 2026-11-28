@@ -70,12 +70,13 @@ class OpenRouterTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.saved = {k: os.environ.get(k) for k in (
             "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_IMAGE_MODEL",
-            "CODEX_IMAGE_OPENROUTER_DIR", "CODEX_IMAGE_PROVIDER")}
+            "CODEX_IMAGE_OPENROUTER_DIR", "CODEX_IMAGE_PROVIDER", "CODEX_IMAGE_CONFIG")}
         os.environ.pop("OPENROUTER_IMAGE_MODEL", None)
         os.environ.pop("CODEX_IMAGE_PROVIDER", None)
         os.environ.update(OPENROUTER_API_KEY=KEY,
                           OPENROUTER_BASE_URL=f"http://127.0.0.1:{self.server.server_port}/api/v1",
-                          CODEX_IMAGE_OPENROUTER_DIR=str(self.root / "raw"))
+                          CODEX_IMAGE_OPENROUTER_DIR=str(self.root / "raw"),
+                          CODEX_IMAGE_CONFIG=str(self.root / "config.env"))
 
     def tearDown(self):
         self.server.shutdown()
@@ -134,6 +135,32 @@ class OpenRouterTest(unittest.TestCase):
             self.gen()
         self.assertEqual(self.server.requests, [])
         self.assertFalse((self.root / "out.png").exists())
+
+    def write_config(self, text):
+        (self.root / "config.env").write_text(text)
+
+    def test_key_model_and_provider_come_from_the_config_file(self):
+        del os.environ["OPENROUTER_API_KEY"]
+        self.write_config("# written by setup-openrouter.sh\n"
+                          "OPENROUTER_API_KEY=sk-or-from-file\n"
+                          "OPENROUTER_IMAGE_MODEL=some/file-model\n"
+                          "CODEX_IMAGE_PROVIDER=openrouter\n")
+        result = core.generate("pixel robot", str(self.root / "cfg.png"))
+        (req,) = self.server.requests
+        self.assertEqual(req["auth"], "Bearer sk-or-from-file")
+        self.assertEqual(req["body"]["model"], "some/file-model")
+        self.assertEqual(result["provider"], "openrouter")
+        self.assertNotIn("sk-or-from-file", json.dumps(result))
+
+    def test_environment_wins_over_the_config_file(self):
+        self.write_config("OPENROUTER_API_KEY=sk-or-from-file\nCODEX_IMAGE_PROVIDER=codex\n")
+        self.gen()
+        self.assertEqual(self.server.requests[0]["auth"], f"Bearer {KEY}")
+
+    def test_missing_key_error_points_to_the_setup_script(self):
+        del os.environ["OPENROUTER_API_KEY"]
+        with self.assertRaisesRegex(core.CodexImageError, "setup-openrouter.sh"):
+            self.gen()
 
     def test_http_error_message_is_passed_on(self):
         self.server.reply = lambda body: (402, {"error": {"message": "Insufficient credits"}})

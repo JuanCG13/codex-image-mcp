@@ -27,7 +27,9 @@ class Base(unittest.TestCase):
         self.logs.mkdir()
         self.accounts = self.root / "accounts"
         os.environ.update(FAKE_LOG_DIR=str(self.logs), FAKE_MODE="ok", FAKE_DELAY="0",
-                          CODEX_IMAGE_ACCOUNTS_DIR=str(self.accounts))
+                          CODEX_IMAGE_ACCOUNTS_DIR=str(self.accounts),
+                          CODEX_IMAGE_CONFIG=str(self.root / "no-config.env"))
+        os.environ.pop("CODEX_IMAGE_PROVIDER", None)
         accounts._EXHAUSTED.clear()
 
     def tearDown(self):
